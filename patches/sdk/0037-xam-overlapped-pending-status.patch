@@ -1,0 +1,33 @@
+From 800898f914cfbfff476fca15d24ac4b2e4550488 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 13:20:45 +0000
+Subject: [PATCH] xam-overlapped-pending-status
+
+Default --net_pending_marker to 259 (STATUS_PENDING). While an overlapped receive is pending, WSAOVERLAPPED.Internal must hold STATUS_PENDING, not 997 (ERROR_IO_PENDING, which is a return code). Crackdown 2's network engine tests Internal for 259: with 997 it saw every receive as already complete and re-posted the same OVERLAPPED every frame (about 37 posts a second, hundreds stacked up in the pending list, and the completed state wiped by the next post).
+
+Evidence, two instances in direct mode with net_trace on: marker 997 gave 37 posts/s on both A and B. Marker 996 (ERROR_IO_INCOMPLETE) gave 39/s on A and 30/s on B, no change. Marker 259 gave 10 posts in 18.8 s on A and 3 in 9.8 s on B: one post per completion, each seeing Internal=0 InternalHigh=0x60 intact at the next post.
+
+Validation: not built or run beyond the experiment above, which used the cvar from 0035. This only changes the cvar default. It does not make A answer B's join request. Author: Claude.
+---
+ src/kernel/xam/xam_net.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index 91c9098..d4222e5 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -49,9 +49,9 @@
+ #include <sys/socket.h>
+ #endif
+ 
+-REXCVAR_DEFINE_INT32(net_pending_marker, 997, "Network",
++REXCVAR_DEFINE_INT32(net_pending_marker, 259, "Network",
+                      "WSAOVERLAPPED.Internal value while an overlapped receive is pending "
+-                     "(997 = original, 259 = STATUS_PENDING, 996 = ERROR_IO_INCOMPLETE)");
++                     "(259 = STATUS_PENDING, what the game tests; 997 = the old value)");
+ 
+ namespace rex {
+ namespace kernel {
+-- 
+2.43.0
+

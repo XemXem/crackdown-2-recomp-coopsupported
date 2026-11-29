@@ -1,0 +1,65 @@
+From 7b12ed0c8d7f46dd322560fbdbfc5385796b4c2d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 12:55:51 +0000
+Subject: [PATCH] xam-overlapped-pending-marker-cvar
+
+Add --net_pending_marker (default 997, the old behaviour) for the value stored in WSAOVERLAPPED.Internal while an overlapped receive is pending, and use it in WSARecvFrom and WSAGetOverlappedResult. The WSARecvFrom post trace now also prints the OVERLAPPED's Internal/InternalHigh as the game left them.
+
+Why: with the fromlen fix in (0034), Crackdown 2 co-op Join test (two instances, direct mode): every receive posts with its full 1264 byte buffer and B's 96 byte join request now reaches A intact, but the game re-posts the same OVERLAPPED about 50 times a second even while one is pending, and A never sends a reply. 997 is ERROR_IO_PENDING, a return code; Internal normally holds STATUS_PENDING (259) or, for Xbox overlapped I/O, ERROR_IO_INCOMPLETE (996). If the game tests for either it sees every receive as already complete.
+
+Experiment: run with --net_pending_marker=259, then =996. If the marker is right the post rate should fall to about one per datagram instead of one per frame. Validation: not built or run; unverified that either value is what the game checks. Author: Claude.
+---
+ src/kernel/xam/xam_net.cpp | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index 6498c51..91c9098 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -49,6 +49,10 @@
+ #include <sys/socket.h>
+ #endif
+ 
++REXCVAR_DEFINE_INT32(net_pending_marker, 997, "Network",
++                     "WSAOVERLAPPED.Internal value while an overlapped receive is pending "
++                     "(997 = original, 259 = STATUS_PENDING, 996 = ERROR_IO_INCOMPLETE)");
++
+ namespace rex {
+ namespace kernel {
+ namespace xam {
+@@ -430,9 +434,12 @@ u32 NetDll_WSARecvFrom_entry(u32 caller, u32 socket, ppc_ptr_t<XWSABUF> buffers_
+   if (REXCVAR_GET(net_trace)) {
+     uint32_t total_len = 0;
+     for (auto& b : op.buffers) total_len += b.second;
++    const uint32_t prev_internal = overlapped_ptr ? uint32_t(overlapped_ptr->internal) : 0;
++    const uint32_t prev_high = overlapped_ptr ? uint32_t(overlapped_ptr->internal_high) : 0;
+     REXLOG_INFO("net WSARecvFrom post socket={:08X} buffers={} total_len={} overlapped={:08X} "
+-                "fromlen={:08X}",
+-                socket, buffer_count, total_len, op.overlapped, fromlen_addr);
++                "fromlen={:08X} prev={:08X}/{:08X}",
++                socket, buffer_count, total_len, op.overlapped, fromlen_addr, prev_internal,
++                prev_high);
+   }
+   if (flags_ptr) *flags_ptr = 0;
+   uint32_t error = 0;
+@@ -446,7 +453,7 @@ u32 NetDll_WSARecvFrom_entry(u32 caller, u32 socket, ppc_ptr_t<XWSABUF> buffers_
+     XThread::SetLastError(error);
+     return -1;
+   }
+-  overlapped_ptr->internal = kIoPending;
++  overlapped_ptr->internal = uint32_t(REXCVAR_GET(net_pending_marker));
+   overlapped_ptr->internal_high = 0;
+   if (overlapped_ptr->event_handle) {
+     if (auto event = REX_KERNEL_OBJECTS()->LookupObject<XEvent>(overlapped_ptr->event_handle))
+@@ -471,7 +478,7 @@ u32 NetDll_WSAGetOverlappedResult_entry(u32 socket, ppc_ptr_t<XWSAOVERLAPPED> ov
+     XThread::SetLastError(10014);
+     return 0;
+   }
+-  while (uint32_t(overlapped_ptr->internal) == kIoPending) {
++  while (uint32_t(overlapped_ptr->internal) == uint32_t(REXCVAR_GET(net_pending_marker))) {
+     if (!wait) {
+       XThread::SetLastError(kIoIncomplete);
+       return 0;
+-- 
+2.43.0
+

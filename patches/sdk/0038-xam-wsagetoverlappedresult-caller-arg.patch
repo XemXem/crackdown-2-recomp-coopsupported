@@ -1,0 +1,39 @@
+From f669c04c16f900c2e035f9b03a29130ab23aa8bf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 17:57:07 +0000
+Subject: [PATCH] xam-wsagetoverlappedresult-caller-arg
+
+NetDll_WSAGetOverlappedResult_entry (added by 0030) had no leading caller argument, unlike every other NetDll_ socket call. If the title calls it as (xnc, s, overlapped, &bytes, wait, &flags), every argument was read one slot early: the byte count and flags were written through the wrong pointers. Add the caller argument, and trace the first 60 calls under net_trace.
+
+Evidence (Crackdown 2 co-op Join, two instances, net_engine_trace): A's engine dispatcher (guest 0x82C7A930) is reached for every datagram of B's join request and takes the new-sender path, but it reads a byte count of 0 (or 0x80000380) from the receive context where the datagram was 96 bytes, and A never replies.
+
+Unverified: whether the game calls this export with a leading xnc. Check the recompiled call site (r3 = 1) before applying. Not built or run. Author: Claude.
+---
+ src/kernel/xam/xam_net.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index d4222e5..93ab12f 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -472,8 +472,16 @@ u32 NetDll_WSARecvFrom_entry(u32 caller, u32 socket, ppc_ptr_t<XWSABUF> buffers_
+   return -1;
+ }
+ 
+-u32 NetDll_WSAGetOverlappedResult_entry(u32 socket, ppc_ptr_t<XWSAOVERLAPPED> overlapped_ptr,
++u32 NetDll_WSAGetOverlappedResult_entry(u32 caller, u32 socket,
++                                        ppc_ptr_t<XWSAOVERLAPPED> overlapped_ptr,
+                                         mapped_u32 bytes_ptr, u32 wait, mapped_u32 flags_ptr) {
++  if (REXCVAR_GET(net_trace)) {
++    static std::atomic<int> traced{0};
++    if (traced.fetch_add(1) < 60) {
++      REXLOG_INFO("net WSAGetOverlappedResult caller={} socket={:08X} overlapped={:08X} wait={}",
++                  caller, socket, overlapped_ptr ? overlapped_ptr.guest_address() : 0u, wait);
++    }
++  }
+   if (!overlapped_ptr) {
+     XThread::SetLastError(10014);
+     return 0;
+-- 
+2.43.0
+

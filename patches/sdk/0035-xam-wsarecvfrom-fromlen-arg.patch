@@ -1,0 +1,68 @@
+From 2e8a16f4aacea2aa182d51ba860a481fe5be91aa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 13:22:33 +0000
+Subject: [PATCH] xam-wsarecvfrom-fromlen-arg
+
+NetDll_WSARecvFrom_entry lacked the lpFromlen argument that sits between lpFrom and lpOverlapped, so every later argument was read one slot early: the OVERLAPPED was really the fromlen pointer, and the real OVERLAPPED was taken as the completion routine. Marking that memory pending/complete overwrote game state. Add fromlen_addr and write sizeof(sockaddr_in) to it when a datagram is delivered.
+
+Evidence (Crackdown 2 co-op Join test, two instances, direct mode, net_trace): the game's receive buffer length, as read back at each post, followed the byte counts the SDK wrote as OVERLAPPED.InternalHigh: 1264 at the first post, 0 once the receive was marked pending, 96 right after a 96 byte datagram completed it, then 0 again. Every datagram after the first was consumed by a zero length receive (bytes=0), and A never answered B's join request. Also matches the vanilla recvfrom entry, which does take fromlen.
+
+Unverified: not built or run. Assumes the kernel export shim reads parameters 9 and 10 from the stack as WSASendTo's 10 parameter entry already relies on. After this the trace should show total_len staying at the buffer size and overlapped values that look like a distinct struct from fromlen. WSAGetOverlappedResult in 0030 also has no caller argument; not changed here. Author: Claude.
+---
+ src/kernel/xam/xam_net.cpp | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index 971f492..6498c51 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -310,7 +310,7 @@ u32 NetDll_WSAGetLastError_entry() {
+ namespace {
+ constexpr uint32_t kIoPending = 997, kIoIncomplete = 996, kAborted = 995;
+ struct PendingRecv {
+-  uint32_t socket, overlapped, from;
++  uint32_t socket, overlapped, from, fromlen;
+   std::vector<std::pair<uint32_t, uint32_t>> buffers;  // guest ptr, len
+ };
+ std::mutex pending_mutex;
+@@ -359,6 +359,9 @@ int TryRecv(const PendingRecv& op, uint32_t* error) {
+     from->sin_addr = endpoint.ip;
+     std::memset(from->x_sin_zero, 0, 8);
+   }
++  if (op.fromlen) {
++    *REX_KERNEL_MEMORY()->TranslateVirtual<rex::be<uint32_t>*>(op.fromlen) = sizeof(sockaddr_in);
++  }
+   if (REXCVAR_GET(net_trace)) {
+     // buffer_len is the size of the guest's receive buffer: 0 here would mean a zero-length
+     // WSARecvFrom, which discards the datagram (WSAEMSGSIZE) and delivers 0 bytes.
+@@ -413,18 +416,23 @@ void PendingRecvThread() {
+ 
+ u32 NetDll_WSARecvFrom_entry(u32 caller, u32 socket, ppc_ptr_t<XWSABUF> buffers_ptr,
+                              u32 buffer_count, mapped_u32 num_bytes_recv, mapped_u32 flags_ptr,
+-                             ppc_ptr_t<XSOCKADDR_IN> from_addr,
++                             ppc_ptr_t<XSOCKADDR_IN> from_addr, u32 fromlen_addr,
+                              ppc_ptr_t<XWSAOVERLAPPED> overlapped_ptr,
+                              mapped_void completion_routine_ptr) {
++  // WSARecvFrom is (xnc, s, bufs, count, bytes, flags, from, fromlen, overlapped, completion). The
++  // old entry had no fromlen, so "overlapped" was the fromlen pointer and the real OVERLAPPED was
++  // taken as the completion routine; completing it wrote our status and byte count over the
++  // game's own receive state.
+   PendingRecv op{socket, overlapped_ptr ? overlapped_ptr.guest_address() : 0u,
+-                 from_addr ? from_addr.guest_address() : 0u, {}};
++                 from_addr ? from_addr.guest_address() : 0u, fromlen_addr, {}};
+   for (uint32_t i = 0; i < buffer_count; ++i)
+     op.buffers.push_back({uint32_t(buffers_ptr[i].buf_ptr), uint32_t(buffers_ptr[i].len)});
+   if (REXCVAR_GET(net_trace)) {
+     uint32_t total_len = 0;
+     for (auto& b : op.buffers) total_len += b.second;
+-    REXLOG_INFO("net WSARecvFrom post socket={:08X} buffers={} total_len={} overlapped={:08X}",
+-                socket, buffer_count, total_len, op.overlapped);
++    REXLOG_INFO("net WSARecvFrom post socket={:08X} buffers={} total_len={} overlapped={:08X} "
++                "fromlen={:08X}",
++                socket, buffer_count, total_len, op.overlapped, fromlen_addr);
+   }
+   if (flags_ptr) *flags_ptr = 0;
+   uint32_t error = 0;
+-- 
+2.43.0
+

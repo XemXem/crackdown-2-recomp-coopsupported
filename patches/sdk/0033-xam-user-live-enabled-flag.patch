@@ -1,0 +1,40 @@
+From 53ea4c5419916b8295bbfdcd00810acaee5beb17 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 21:01:53 +0000
+Subject: [PATCH] xam-user-live-enabled-flag
+
+XamUserGetSigninInfo reports XUSER_INFO_FLAG_LIVE_ENABLED (dwInfoFlags bit 0) when the sign-in state is Live (2), i.e. with --net_mode lan/direct and --net_live_signin. Patch 0030 faked the state but left dwInfoFlags zero, so a "Live enabled gamer profile" check can still fail. Evidence: reported message on campaign Friends/Join ("not signed into an Xbox Live enabled gamer profile"); it is not yet known whether that run had --net_mode set. Flag value from the XDK's XUSER_SIGNIN_INFO. Validation: not built or run; unverified that this is the check the game uses (trace XamUserGetSigninInfo callers first). Author: Claude.
+---
+ src/kernel/xam/xam_user.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/kernel/xam/xam_user.cpp b/src/kernel/xam/xam_user.cpp
+index f4bfee5..f157d62 100644
+--- a/src/kernel/xam/xam_user.cpp
++++ b/src/kernel/xam/xam_user.cpp
+@@ -91,7 +91,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
+ 
+ typedef struct {
+   rex::be<uint64_t> xuid;
+-  rex::be<uint32_t> unk08;  // maybe zero?
++  rex::be<uint32_t> info_flags;  // dwInfoFlags: XUSER_INFO_FLAG_LIVE_ENABLED 1, GUEST 2
+   rex::be<uint32_t> signin_state;
+   rex::be<uint32_t> unk10;  // ?
+   rex::be<uint32_t> unk14;  // ?
+@@ -111,7 +111,12 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, ppc_ptr_t<X_USER_SIGNI
+ 
+   const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+   info->xuid = user_profile->xuid();
+-  info->signin_state = SigninState(user_profile->signin_state());
++  const uint32_t signin_state = SigninState(user_profile->signin_state());
++  info->signin_state = signin_state;
++  // XUSER_INFO_FLAG_LIVE_ENABLED: Live-only menus ask for this flag, not just the sign-in state.
++  if (signin_state == 2) {
++    info->info_flags = 1;
++  }
+   rex::string::copy_truncating(info->name, user_profile->name(), rex::countof(info->name));
+   return X_E_SUCCESS;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,53 @@
+From 75ab9739aa58fba9810f63f1cd6fd55d12f2ea26 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 27 Nov 2026 15:28:19 +0000
+Subject: [PATCH] net-trace-wsarecvfrom-payload
+
+With --net_trace, WSARecvFrom now logs the guest buffer length of every receive it posts, the buffer length and the first 96 payload bytes of every datagram it delivers. Reason: in the first Crackdown 2 co-op Join test (two instances, direct mode) B found A's session, resolved A, and sent a 96 byte datagram to A's game socket, which A read (bytes=96); A never replied, and later reads of B's resends returned bytes=0. This trace shows whether those 0-byte reads come from zero-length receive buffers (the WSAEMSGSIZE path discards the datagram) and what the 96 bytes contain. Trace only, no behaviour change. Validation: not built or run. Author: Claude.
+---
+ src/kernel/xam/xam_net.cpp | 22 +++++++++++++++++++---
+ 1 file changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index f9d0980..971f492 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -359,9 +359,19 @@ int TryRecv(const PendingRecv& op, uint32_t* error) {
+     from->sin_addr = endpoint.ip;
+     std::memset(from->x_sin_zero, 0, 8);
+   }
+-  if (REXCVAR_GET(net_trace))
+-    REXLOG_INFO("net WSARecvFrom handle={:08X} bytes={} guest={:08X}:{}", op.socket, ret,
+-                endpoint.ip, endpoint.port);
++  if (REXCVAR_GET(net_trace)) {
++    // buffer_len is the size of the guest's receive buffer: 0 here would mean a zero-length
++    // WSARecvFrom, which discards the datagram (WSAEMSGSIZE) and delivers 0 bytes.
++    static constexpr char kHex[] = "0123456789ABCDEF";
++    char hex[193] = {};
++    int n = 0;
++    for (int i = 0; i < ret && i < 96; ++i) {
++      hex[n++] = kHex[data[size_t(i)] >> 4];
++      hex[n++] = kHex[data[size_t(i)] & 15];
++    }
++    REXLOG_INFO("net WSARecvFrom handle={:08X} bytes={} buffer_len={} guest={:08X}:{} data={}",
++                op.socket, ret, total, endpoint.ip, endpoint.port, static_cast<const char*>(hex));
++  }
+   *error = 0;
+   return ret;
+ }
+@@ -410,6 +420,12 @@ u32 NetDll_WSARecvFrom_entry(u32 caller, u32 socket, ppc_ptr_t<XWSABUF> buffers_
+                  from_addr ? from_addr.guest_address() : 0u, {}};
+   for (uint32_t i = 0; i < buffer_count; ++i)
+     op.buffers.push_back({uint32_t(buffers_ptr[i].buf_ptr), uint32_t(buffers_ptr[i].len)});
++  if (REXCVAR_GET(net_trace)) {
++    uint32_t total_len = 0;
++    for (auto& b : op.buffers) total_len += b.second;
++    REXLOG_INFO("net WSARecvFrom post socket={:08X} buffers={} total_len={} overlapped={:08X}",
++                socket, buffer_count, total_len, op.overlapped);
++  }
+   if (flags_ptr) *flags_ptr = 0;
+   uint32_t error = 0;
+   int ret = TryRecv(op, &error);
+-- 
+2.43.0
+
