@@ -4,7 +4,7 @@
 
 **Crackdown 2 (Xbox 360, 2010), recompiled to run natively on Windows PC.**
 
-60 fps · up to 4K · controller-friendly launcher · DLC · Archipelago
+60 fps · up to 4K · controller-friendly launcher · DLC · Archipelago · Coop Enabled
 
 [![License](https://img.shields.io/github/license/pacific-city-recompiled/crackdown-2-recomp?color=lightgrey)](https://github.com/pacific-city-recompiled/crackdown-2-recomp/blob/main/LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4)](#requirements)
